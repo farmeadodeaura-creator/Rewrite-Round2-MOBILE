@@ -32,6 +32,9 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v6
 
+      - name: Aplicar parche
+        run: 7z x arreglos-trinity.7z && git apply arreglos-trinity.patch
+
       - name: Node.js 24
         uses: actions/setup-node@v6
         with:

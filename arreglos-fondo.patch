@@ -1,0 +1,325 @@
+diff --git a/mobile/source/mobile/ScriptLog.hx b/mobile/source/mobile/ScriptLog.hx
+index 230d3aa..2c3e070 100644
+--- a/mobile/source/mobile/ScriptLog.hx
++++ b/mobile/source/mobile/ScriptLog.hx
+@@ -46,11 +46,15 @@ class ScriptLog
+ 
+ 	static var trailLines:Int = 0;
+ 	static var trailStarted:Bool = false;
++	static var trailOn:Null<Bool> = null;
+ 
+ 	/** Migas de pan: guarda en crash/trail.txt lo ultimo que hizo el juego (con memoria usada) para ubicar cierres sin error. */
+ 	public static function trail(msg:String):Void
+ 	{
+-		if (trailLines > 4000) return;
++		// Escribir a disco en pleno juego traba (la camara dispara un evento en cada cuadro).
++		// Solo se registra si existe el archivo crash/debug.on (para diagnosticar cierres).
++		if (trailOn == null) trailOn = FileSystem.exists('crash/debug.on');
++		if (trailOn != true || trailLines > 4000) return;
+ 		trailLines++;
+ 		try
+ 		{
+diff --git a/mobile/source/mobile/WindowFX.hx b/mobile/source/mobile/WindowFX.hx
+index b38de6f..ea00331 100644
+--- a/mobile/source/mobile/WindowFX.hx
++++ b/mobile/source/mobile/WindowFX.hx
+@@ -46,7 +46,6 @@ class WindowFX
+ 	static var inited:Bool = false;
+ 	static var wall:Bitmap;
+ 	static var filter:BitmapFilter;
+-	static var savedFilters:Array<BitmapFilter> = null;
+ 	static var offX:Float = 0;
+ 	static var offY:Float = 0;
+ 	static var moved:Bool = false;
+@@ -64,6 +63,7 @@ class WindowFX
+ 			Lib.current.stage.addEventListener(Event.RESIZE, function(_) layoutWall());
+ 			Lib.current.stage.addEventListener(Event.ENTER_FRAME, onFrame);
+ 			FlxG.signals.preStateSwitch.add(reset);
++			FlxG.signals.preDraw.add(keepChroma);
+ 			FlxG.signals.postUpdate.add(hideSongHitbox);
+ 			layoutWall();
+ 		}
+@@ -107,25 +107,26 @@ class WindowFX
+ 
+ 	static function set_transparent(v:Bool):Bool
+ 	{
+-		if (!inited || v == transparent) return transparent = v;
+ 		transparent = v;
+-		var g = FlxG.game;
+-		if (g != null)
+-		{
+-			if (v)
+-			{
+-				savedFilters = g.filters;
+-				g.filters = [filter];
+-			}
+-			else
+-			{
+-				g.filters = (savedFilters != null) ? savedFilters : [];
+-				savedFilters = null;
+-			}
+-		}
++		keepChroma();
+ 		return v;
+ 	}
+ 
++	/** Pone o quita SOLO el filtro transparente. Se llama antes de cada dibujo porque los
++	 *  scripts hacen FlxG.game.setFilters([]) y lo borraban (quedaba el fondo negro). */
++	static function keepChroma():Void
++	{
++		var g = FlxG.game;
++		if (!inited || g == null) return;
++		var list:Array<BitmapFilter> = @:privateAccess g._filters;
++		var has = list != null && list.indexOf(filter) >= 0;
++		if (transparent == has) return;
++		var next:Array<BitmapFilter> = (list == null) ? [] : list.copy();
++		if (transparent) next.push(filter);
++		else next.remove(filter);
++		g.setFilters(next);
++	}
++
+ 	static function onFrame(_):Void
+ 	{
+ 		var g = FlxG.game;
+@@ -197,7 +198,8 @@ class WindowFX
+ 				{
+ 					if (cam == null || skip.indexOf(cam) >= 0) continue;
+ 					if (cam.x != cx) cam.x = cx;
+-					if (cam.y != cy) cam.y = cy;
++					// cy == 0: dejar la Y a los scripts (ej. esconder y bajar el HUD en Trinity)
++					if (cy != 0 && cam.y != cy) cam.y = cy;
+ 				}
+ 			}
+ 
+diff --git a/mobile/source/objects/MaigoSpeaker.hx b/mobile/source/objects/MaigoSpeaker.hx
+new file mode 100644
+index 0000000..736bd22
+--- /dev/null
++++ b/mobile/source/objects/MaigoSpeaker.hx
+@@ -0,0 +1,130 @@
++package objects;
++
++import backend.Paths;
++import flixel.FlxG;
++import flixel.FlxSprite;
++import flixel.addons.text.FlxTypeText;
++import flixel.group.FlxSpriteGroup;
++import flixel.sound.FlxSound;
++import flixel.util.FlxTimer;
++
++/**
++ * Cuadro de dialogo de Maigo que usa la galeria. No venia con el port (era del motor original),
++ * asi que esta reconstruido segun como lo llaman los scripts.
++ * Cada linea: [texto, emocion, sonido, segundosPorLetra, pausaFinal, tamanoOpcional]
++ */
++@:keep
++class MaigoSpeaker extends FlxSpriteGroup
++{
++	public var backing:FlxSprite;
++	public var icon:FlxSprite;
++	public var text:FlxTypeText;
++	public var emoteOutput:FlxSprite;
++	public var currentlySpeaking:Bool = false;
++	public var onStartDialogue:Dynamic = null;
++	public var onEndReached:Dynamic = null;
++
++	var lines:Array<Dynamic> = [];
++	var index:Int = 0;
++	var timer:FlxTimer = null;
++	var voice:FlxSound = null;
++
++	public function new()
++	{
++		super();
++
++		backing = new FlxSprite(0, 540).makeGraphic(1280, 180, 0xFF000000);
++		backing.alpha = 0.001;
++		add(backing);
++
++		icon = new FlxSprite(70, 515);
++		icon.frames = Paths.getSparrowAtlas("menus/gallery/maigo/talk");
++		for (name in ["talk", "hype", "embarrassed", "eyesClosed"])
++			icon.animation.addByPrefix(name, name, 15, true);
++		icon.scale.set(2.3, 2.3);
++		icon.updateHitbox();
++		icon.visible = false;
++		add(icon);
++
++		text = new FlxTypeText(258, 568, 580, "", 40);
++		text.setFormat(Paths.font("sonic2HUD.ttf"), 40, 0xFFFFFFFF);
++		add(text);
++
++		emoteOutput = icon;
++	}
++
++	/** true: cara pequena a la izquierda del texto. false: sin cara (habla el Maigo grande). */
++	public function swapSpeaker(showIcon:Bool):Void
++	{
++		icon.visible = false;
++		text.x = showIcon ? 258 : 0;
++		text.fieldWidth = showIcon ? 580 : FlxG.width;
++		text.alignment = showIcon ? LEFT : CENTER;
++	}
++
++	public function startDialogue(dialogue:Array<Dynamic>):Void
++	{
++		stopLine();
++		lines = dialogue;
++		index = 0;
++		currentlySpeaking = true;
++		backing.alpha = 0.5;
++		showLine();
++	}
++
++	function showLine():Void
++	{
++		var d:Array<Dynamic> = lines[index];
++		var line:String = d[0];
++		var emote:String = d[1];
++
++		if (emoteOutput == null) emoteOutput = icon;
++		if (emoteOutput == icon) icon.visible = true;
++		if (emoteOutput.animation.getByName(emote) != null)
++			emoteOutput.animation.play(emote, true);
++
++		var size:Int = (d.length > 5) ? Std.int(d[5]) : 40;
++		text.size = size;
++		text.resetText(line);
++		text.start(d[3], true, false, null, null);
++
++		var path:String = "maigo/" + d[2];
++		voice = FlxG.sound.play(Paths.sound(path));
++		var voiceTime:Float = (voice != null) ? voice.length / 1000 : 0;
++		var typeTime:Float = line.length * (d[3] : Float);
++		var wait:Float = Math.max(voiceTime, typeTime) + (d[4] : Float);
++
++		if (onStartDialogue != null) onStartDialogue(d);
++		timer = new FlxTimer().start(wait, function(_) nextLine());
++	}
++
++	function nextLine():Void
++	{
++		index++;
++		if (index < lines.length)
++		{
++			showLine();
++			return;
++		}
++		currentlySpeaking = false;
++		icon.visible = false;
++		text.resetText("");
++		text.text = "";
++		backing.alpha = 0.001;
++		if (onEndReached != null) onEndReached();
++	}
++
++	function stopLine():Void
++	{
++		if (timer != null) timer.cancel();
++		if (voice != null) voice.stop();
++		timer = null;
++		voice = null;
++	}
++
++	override public function destroy():Void
++	{
++		stopLine();
++		super.destroy();
++	}
++}
+diff --git a/mobile/source/states/CustomState.hx b/mobile/source/states/CustomState.hx
+index b199e0c..d74605a 100644
+--- a/mobile/source/states/CustomState.hx
++++ b/mobile/source/states/CustomState.hx
+@@ -26,6 +26,8 @@ class CustomState extends MusicBeatState
+ 	/** Script con el que arranca el juego. */
+ 	public static var bootScript:String = 'states/FlashingState';
+ 	public static var instance:CustomState = null;
++	/** Solo lo usan los scripts de la galeria: la referencia obliga a compilarlo. */
++	static var keepSpeaker = objects.MaigoSpeaker;
+ 
+ 	public var scriptPath:String = null;
+ 	public var script:HScript = null;
+diff --git a/mods/Sonic/data/trinity/snowModchartStuffLMAO.lua b/mods/Sonic/data/trinity/snowModchartStuffLMAO.lua
+index 71f547f..4052a2d 100644
+--- a/mods/Sonic/data/trinity/snowModchartStuffLMAO.lua
++++ b/mods/Sonic/data/trinity/snowModchartStuffLMAO.lua
+@@ -465,6 +465,11 @@ function onCreatePost()
+     scaleObject("internalGradient", 17, 2)
+     addLuaSprite("internalGradient", false)
+ 
++    -- orden explicito: color de fondo < Sonic < overlay < degradado
++    setObjectOrder("internalBG", getObjectOrder("internalColour")+1)
++    setObjectOrder("internalOverlay", getObjectOrder("internalBG")+1)
++    setObjectOrder("internalGradient", getObjectOrder("internalOverlay")+1)
++
+     makeLuaSprite("fullScreenIntroBG", "", 0, 0)
+     makeGraphic('fullScreenIntroBG', 1281, 721, 'FFFFFF')
+     doTweenColor('fullScreenIntroBG', 'fullScreenIntroBG', '100410', 0.01, 'linear')
+@@ -1007,8 +1012,8 @@ function onUpdate(elapsed)
+     end
+ 
+     for i=0,3 do
+-        noteTweenAlpha(i+16, i, math.floor(curStep/9999), 0.3)
+-        noteTweenAlpha(i+16, i, math.floor(curStep/9999), 4-7)
++        -- sin crear 8 tweens por cuadro
++        setPropertyFromGroup('strumLineNotes', i, 'alpha', 0)
+     end
+ end
+ 
+@@ -1026,6 +1031,18 @@ end
+ -- just have both of these here to be safe
+ 
+ function opponentNoteHit(membersIndex, noteData, noteType, isSustainNote)
++    -- Final de la cancion: las notas 'GF Sing' animan a la copia 'gf', que ya es invisible;
++    -- el Sonic que se ve (dad) se quedaba quieto. Que tambien cante.
++    if noteType == 'GF Sing' and curBeat >= 1160 then
++        local anim = ({'singLEFT', 'singDOWN', 'singUP', 'singRIGHT'})[noteData+1]
++        local now = getProperty('dad.animation.curAnim.name')
++        if now == 'idle' or (now ~= nil and now:sub(1,4) == 'sing') then -- no cortar animaciones especiales
++            if not (isSustainNote and now == anim) then
++                playAnim('dad', anim, true)
++            end
++            setProperty('dad.holdTimer', 0)
++        end
++    end
+     if secondHalfStart then
+         --playAnim('dad', getProperty('singAnimations')[noteData+1], true)
+         --playAnim('gf', getProperty('singAnimations')[noteData+1], true)
+diff --git a/mods/Sonic/scripts/health.lua b/mods/Sonic/scripts/health.lua
+index dfcc7fa..6ce7188 100644
+--- a/mods/Sonic/scripts/health.lua
++++ b/mods/Sonic/scripts/health.lua
+@@ -83,8 +83,8 @@ function onUpdate(elapsed)
+         setTextString('healthValueShadow', math.floor(countdownHealth))
+     end
+ 
+-    setTextString('healthLabel', 'HEALTH')
+-    setTextString('healthLabelShadow', 'HEALTH')
++    setTextString('healthLabel', 'HEALTH ')
++    setTextString('healthLabelShadow', 'HEALTH ')
+ 
+     ---
+ 
+diff --git a/tools/patch-engine.sh b/tools/patch-engine.sh
+index 7f45bf4..5d468a7 100755
+--- a/tools/patch-engine.sh
++++ b/tools/patch-engine.sh
+@@ -90,7 +90,7 @@ fi
+ # --- camaras extra que usan los scripts de Trinity (camFX y camVideo existian en el motor propio) ---
+ PS="$ENG/source/states/PlayState.hx"
+ if ! grep -q "camFX" "$PS"; then
+-  perl -0pi -e 's/(\tpublic var camOther:FlxCamera;)/$1\n\tpublic var camFX:FlxCamera;\n\tpublic var camVideo:FlxCamera;/; s/(\t\tFlxG\.cameras\.add\(camHUD, false\);)/\t\tcamFX = new FlxCamera();\n\t\tcamFX.bgColor.alpha = 0;\n\t\tcamVideo = new FlxCamera();\n\t\tcamVideo.bgColor.alpha = 0;\n\t\tFlxG.cameras.add(camFX, false);\n\t\tFlxG.cameras.add(camVideo, false);\n$1/' "$PS"
++  perl -0pi -e 's/(\tpublic var camOther:FlxCamera;)/$1\n\tpublic var camFX:FlxCamera;\n\tpublic var camVideo:FlxCamera;/; s/(\t\tFlxG\.cameras\.add\(camHUD, false\);)/\t\tcamFX = new FlxCamera();\n\t\tcamFX.bgColor.alpha = 0;\n\t\tcamVideo = new FlxCamera();\n\t\tcamVideo.bgColor.alpha = 0;\n\t\tFlxG.cameras.add(camFX, false);\n\t\tcamGame.bgColor.alpha = 0;\n\t\tFlxG.cameras.remove(camGame, false);\n\t\tFlxG.cameras.add(camGame, true);\n\t\tFlxG.cameras.add(camVideo, false);\n$1/' "$PS"
+   grep -q "camVideo = new FlxCamera" "$PS" || warn "No pude agregar camFX/camVideo a PlayState"
+ fi
+ 
+@@ -150,3 +150,8 @@ if ! grep -q "_lastParsed" "$HS"; then
+   perl -0pi -e 's/(\t+)hs\.parse\(true\);/$1if (hs.scriptCode != hs._lastParsed) { hs.parse(true); hs._lastParsed = hs.scriptCode; } \/\/ movil: no re-parsear el mismo codigo/; s/(\tvar varsToBring\(default, set\):Any = null;)/$1\n\tvar _lastParsed:String = null;/' "$HS"
+   grep -q "_lastParsed = hs.scriptCode" "$HS" && grep -q "var _lastParsed" "$HS" || warn "No pude parchear el cache de runHaxeCode"
+ fi
++
++# --- Controles: tocar el icono de arriba a la izquierda cambia entre teclado y mando ---
++C="$ENG/source/options/ControlsSubState.hx"
++perl -0pi -e 's/(if\(FlxG\.keys\.justPressed\.CONTROL \|\| )/if(FlxG.mouse.justPressed && FlxG.mouse.screenX < 190 && FlxG.mouse.screenY < 130) { swapMode(); timeForMoving = 0.5; return; }\n\t\t\t$1/' "$C"
++grep -q "FlxG.mouse.screenX < 190" "$C" || { echo "No pude agregar el toque en Controles"; exit 1; }

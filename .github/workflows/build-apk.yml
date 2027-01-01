@@ -33,7 +33,7 @@ jobs:
         uses: actions/checkout@v6
 
       - name: Aplicar parche
-        run:git apply arreglos-fondo.patch
+        run: git apply arreglos-fondo.patch
 
       - name: Node.js 24
         uses: actions/setup-node@v6
